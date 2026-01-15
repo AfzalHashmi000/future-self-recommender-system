@@ -60,7 +60,6 @@ class ContentRecommendation(BaseModel):
     url: str
     match_score: float
     content_vector: List[float]
-    personalized_insight: str = ""
 
 
 class RecommendationResponse(BaseModel):
@@ -68,7 +67,39 @@ class RecommendationResponse(BaseModel):
     user_goal: str
     goal_vector: List[float]
     skill_dimensions: List[str]
-    recommendations: List[ContentRecommendation]
+    recommendations: List[Dict]
+
+
+class VideoSearchRequest(BaseModel):
+    """Request model for video search endpoint"""
+    query: str = Field(
+        ..., 
+        description="Search query for videos",
+        min_length=1,
+        example="CTO leadership skills"
+    )
+    num_results: int = Field(
+        default=5,
+        description="Number of video results to return",
+        ge=1,
+        le=20
+    )
+
+
+class VideoRecommendationRequest(BaseModel):
+    """Request model for video recommendation endpoint"""
+    goal: str = Field(
+        ..., 
+        description="User's future-self goal statement",
+        min_length=3,
+        example="I want to become a CTO"
+    )
+    top_k: int = Field(
+        default=5,
+        description="Number of video recommendations to return",
+        ge=1,
+        le=20
+    )
 
 
 # API Endpoints
@@ -168,6 +199,82 @@ async def get_skill_dimensions():
         "skill_dimensions": recommendation_engine.skill_dimensions,
         "total_dimensions": len(recommendation_engine.skill_dimensions)
     }
+
+
+@app.post("/search_videos")
+async def search_videos(request: VideoSearchRequest):
+    """
+    Search for videos using SerpAPI based on the given query.
+    
+    Args:
+        request: VideoSearchRequest containing query and number of results
+    
+    Returns:
+        List of video results
+    """
+    try:
+        # Validate input
+        if not request.query or request.query.strip() == "":
+            raise HTTPException(
+                status_code=400,
+                detail="Query cannot be empty"
+            )
+        
+        # Search for videos
+        videos = recommendation_engine.search_videos(
+            query=request.query.strip(),
+            num_results=request.num_results
+        )
+        
+        return {
+            "query": request.query,
+            "num_results": len(videos),
+            "videos": videos
+        }
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to search videos: {str(e)}"
+        )
+
+
+@app.post("/recommend_videos")
+async def recommend_videos(request: VideoRecommendationRequest):
+    """
+    Generate video recommendations based on user's future-self goal.
+    
+    Args:
+        request: VideoRecommendationRequest containing user's goal
+    
+    Returns:
+        Video recommendations with match scores
+    """
+    try:
+        # Validate input
+        if not request.goal or request.goal.strip() == "":
+            raise HTTPException(
+                status_code=400,
+                detail="Goal cannot be empty"
+            )
+        
+        # Generate video recommendations
+        result = recommendation_engine.recommend_videos(
+            user_goal=request.goal.strip(),
+            top_k=request.top_k
+        )
+        
+        return result
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to generate video recommendations: {str(e)}"
+        )
 
 
 # Run the application

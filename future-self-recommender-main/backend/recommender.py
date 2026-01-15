@@ -7,26 +7,12 @@ import pandas as pd
 import numpy as np
 from sklearn.metrics.pairwise import cosine_similarity
 from typing import List, Dict, Tuple
-import openai
 import os
-import logging
-import time
 from dotenv import load_dotenv
-
-# Load environment variables from .env file
-load_dotenv()
-
-# Set up logging
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
-
-# Initialize OpenAI client
-try:
-    openai.api_key = os.getenv("OPENAI_API_KEY")
-    client = openai.OpenAI(api_key=openai.api_key)
-except Exception as e:
-    logger.error(f"Failed to initialize OpenAI client: {e}")
-    client = None
+from serpapi import search
+GoogleSearch = search
+import requests
+import re
 
 
 class DataLoader:
@@ -324,6 +310,10 @@ class FutureSelfEngine:
         self.content_vectors = self.data_loader.get_content_vectors()
         self.content_metadata = self.data_loader.get_content_metadata()
         
+        # Load environment variables
+        load_dotenv()
+        self.serpapi_key = os.getenv('SERPAPI_API_KEY')
+        
         # Keyword mapping for goal-to-vector conversion
         self.keyword_mapping = {
             # Coding keywords
@@ -474,79 +464,182 @@ class FutureSelfEngine:
             }
             recommendations.append(recommendation)
         
-        # Enhance recommendations with OpenAI if available
-        enhanced_recommendations = self._enhance_with_openai(user_goal, recommendations)
+        return {
+            'user_goal': user_goal,
+            'goal_vector': goal_vector.tolist(),
+            'skill_dimensions': self.skill_dimensions,
+            'recommendations': recommendations
+        }
+    
+    def search_videos(self, query: str, num_results: int = 5) -> List[Dict]:
+        """
+        Search for videos using SerpAPI based on the given query.
+        
+        Args:
+            query: Search query for videos
+            num_results: Number of video results to return
+        
+        Returns:
+            List of dictionaries containing video information
+        """
+        if not self.serpapi_key or self.serpapi_key == 'your_serpapi_key_here':
+            # Return sample video data as fallback when API key is not configured
+            sample_videos = [
+                {
+                    'title': f'Sample Video - {query}',
+                    'url': 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',  # Sample YouTube URL
+                    'channel': 'Sample Channel',
+                    'duration': '10:30',
+                    'publish_date': '2023-01-01',
+                    'thumbnail': 'https://img.youtube.com/vi/dQw4w9WgXcQ/0.jpg',
+                    'description': f'This is a sample video related to {query}. To get real video recommendations, please configure your SERPAPI_API_KEY in the .env file.'
+                }
+            ]
+            return sample_videos[:num_results]
+        
+        try:
+            params = {
+                "engine": "youtube",
+                "q": query,
+                "api_key": self.serpapi_key,
+                "num": num_results
+            }
+            
+            results = GoogleSearch(params).get_dict()
+            
+            videos = []
+            if 'video_results' in results:
+                for video in results['video_results'][:num_results]:
+                    video_info = {
+                        'title': video.get('title', 'No title'),
+                        'url': video.get('link', ''),
+                        'channel': video.get('channel', 'Unknown Channel'),
+                        'duration': video.get('duration', 'N/A'),
+                        'publish_date': video.get('publish_date', 'Unknown'),
+                        'thumbnail': video.get('thumbnail', ''),
+                        'description': video.get('description', '')
+                    }
+                    videos.append(video_info)
+            
+            return videos
+        except Exception as e:
+            print(f"Error searching videos: {str(e)}")
+            return []
+    
+    def extract_youtube_id(self, url: str) -> str:
+        """
+        Extract YouTube video ID from URL.
+        
+        Args:
+            url: YouTube video URL
+        
+        Returns:
+            YouTube video ID
+        """
+        youtube_regex = (
+            r'(https?://)?(www\.)?' 
+            r'(youtube|youtu|youtube-nocookie)\.(com|be)/'
+            r'(watch\?v=|embed/|v/|.+/)?([a-zA-Z0-9_-]{11})'
+        )
+        match = re.search(youtube_regex, url)
+        if match:
+            return match.group(5)
+        return ''
+    
+    def recommend_videos(self, user_goal: str, top_k: int = 5) -> List[Dict]:
+        """
+        Generate video recommendations based on user's goal by combining
+        semantic search with skill-based matching.
+        
+        Args:
+            user_goal: User's goal statement
+            top_k: Number of video recommendations to return
+        
+        Returns:
+            List of dictionaries containing video recommendations
+        """
+        # Extract relevant skills from the user goal
+        goal_vector = self.text_to_vector(user_goal)
+        
+        # Create a search query based on the user's goal
+        # Find the most relevant skill dimensions for the goal
+        top_skill_indices = np.argsort(goal_vector)[::-1][:3]  # Top 3 skills
+        top_skills = [self.skill_dimensions[i] for i in top_skill_indices if goal_vector[i] > 0.1]
+        
+        if not top_skills:
+            # If no specific skills match, use the original goal
+            search_query = user_goal
+        else:
+            # Combine goal with top skills for better search
+            search_query = f"{user_goal} {' '.join(top_skills)} tutorial"
+        
+        # Search for videos using SerpAPI
+        videos = self.search_videos(search_query, top_k)
+        
+        # Handle case where no videos are returned
+        if not videos or (len(videos) == 1 and 'SerpAPI Key Not Configured' in videos[0]['title']):
+            # Generate sample video recommendations based on the goal
+            sample_videos = []
+            for i in range(top_k):
+                sample_video = {
+                    'title': f'Sample Video: {user_goal} - Part {i+1}',
+                    'type': 'Video',
+                    'description': f'This is a sample video recommendation for "{user_goal}". Configure your SERPAPI_API_KEY to get real video recommendations.',
+                    'url': 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+                    'channel': 'Sample Channel',
+                    'duration': '10:00',
+                    'publish_date': '2023-01-01',
+                    'thumbnail': 'https://img.youtube.com/vi/dQw4w9WgXcQ/0.jpg',
+                    'match_score': round(0.5, 3),  # Default score
+                    'content_vector': goal_vector.tolist(),
+                    'youtube_id': 'dQw4w9WgXcQ'
+                }
+                sample_videos.append(sample_video)
+            
+            return {
+                'user_goal': user_goal,
+                'goal_vector': goal_vector.tolist(),
+                'skill_dimensions': self.skill_dimensions,
+                'recommendations': sample_videos
+            }
+        
+        # Enhance the video data with match scores based on goal similarity
+        enhanced_videos = []
+        for video in videos:
+            # Calculate a relevance score based on how well the video title/description
+            # matches the user's goal (simplified approach)
+            video_text = f"{video['title']} {video['description']} {video['channel']}"
+            video_text_lower = video_text.lower()
+            
+            # Calculate keyword matching score
+            goal_keywords = user_goal.lower().split()
+            match_count = sum(1 for keyword in goal_keywords if keyword in video_text_lower)
+            max_possible_matches = len(goal_keywords)
+            
+            match_score = match_count / max_possible_matches if max_possible_matches > 0 else 0.0
+            
+            # Enhance video with match score and other metadata
+            enhanced_video = {
+                'title': video['title'],
+                'type': 'Video',
+                'description': video['description'],
+                'url': video['url'],
+                'channel': video['channel'],
+                'duration': video['duration'],
+                'publish_date': video['publish_date'],
+                'thumbnail': video['thumbnail'],
+                'match_score': round(match_score, 3),
+                'content_vector': goal_vector.tolist(),  # Using the goal vector as base
+                'youtube_id': self.extract_youtube_id(video['url'])
+            }
+            enhanced_videos.append(enhanced_video)
         
         return {
             'user_goal': user_goal,
             'goal_vector': goal_vector.tolist(),
             'skill_dimensions': self.skill_dimensions,
-            'recommendations': enhanced_recommendations
+            'recommendations': enhanced_videos
         }
-    
-    def _enhance_with_openai(self, user_goal: str, recommendations: List[Dict]) -> List[Dict]:
-        """
-        Enhance recommendations using OpenAI API.
-        
-        Args:
-            user_goal: Original user goal
-            recommendations: Initial recommendations from cosine similarity
-        
-        Returns:
-            Enhanced recommendations with additional insights
-        """
-        if client is None:
-            # If OpenAI client is not available, return original recommendations
-            return recommendations
-        
-        try:
-            # Create a prompt for OpenAI to enhance recommendations
-            prompt = f"""You are a content recommendation expert. Based on the user's goal '{user_goal}', provide personalized insights about the following recommendations. For each recommendation, add a brief explanation of why it's relevant to the user's goal and any additional context that might be helpful. Return the information in the same format but with an additional 'personalized_insight' field for each recommendation:
-
-            {recommendations}
-            
-            Return the results in JSON format with the same structure but with the added 'personalized_insight' field for each item."""
-            
-            response = client.chat.completions.create(
-                model="gpt-3.5-turbo",
-                messages=[
-                    {"role": "system", "content": "You are an expert content recommendation assistant. Provide personalized insights for each recommendation based on the user's goal. Keep insights concise but helpful."},
-                    {"role": "user", "content": prompt}
-                ],
-                temperature=0.7,
-                max_tokens=1000,
-                response_format={"type": "json_object"}
-            )
-            
-            # Extract the enhanced recommendations from the response
-            enhanced_data = response.choices[0].message.content
-            import json
-            enhanced_recommendations = json.loads(enhanced_data).get('recommendations', recommendations)
-            
-            # If the API doesn't return the expected format, return original recommendations
-            if not isinstance(enhanced_recommendations, list) or len(enhanced_recommendations) == 0:
-                return recommendations
-            
-            # Ensure each enhanced recommendation has the required fields
-            for i, rec in enumerate(enhanced_recommendations):
-                if 'personalized_insight' not in rec:
-                    # If personalized_insight is missing, add it from the original
-                    if i < len(recommendations):
-                        rec['personalized_insight'] = f"This recommendation matches your goal '{user_goal}' based on our analysis."
-                    else:
-                        rec['personalized_insight'] = f"This recommendation matches your goal '{user_goal}'."
-                
-                # Ensure all required fields are present
-                for key in ['title', 'type', 'description', 'url', 'match_score', 'content_vector']:
-                    if key not in rec and i < len(recommendations):
-                        rec[key] = recommendations[i][key]
-            
-            return enhanced_recommendations
-        
-        except Exception as e:
-            logger.error(f"Error enhancing recommendations with OpenAI: {e}")
-            # Return original recommendations if OpenAI enhancement fails
-            return recommendations
 
 
 # Example usage
@@ -563,3 +656,12 @@ if __name__ == "__main__":
         print(f"\n{i}. {rec['title']} ({rec['type']})")
         print(f"   Match Score: {rec['match_score']:.3f}")
         print(f"   Description: {rec['description']}")
+    
+    # Test video search
+    print(f"\nVideo Search Results:")
+    videos = engine.search_videos("CTO leadership skills", 3)
+    for i, video in enumerate(videos, 1):
+        print(f"\n{i}. {video['title']}")
+        print(f"   Channel: {video['channel']}")
+        print(f"   Duration: {video['duration']}")
+        print(f"   URL: {video['url']}")
